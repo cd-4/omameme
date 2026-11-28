@@ -25,8 +25,8 @@ playback in the manager uses `qt6-multimedia`, and Enter-to-copy uses
 Optional keybindings, in `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + ALT + M", "Omameme search", { ipc = "omameme.search" })
-o.bind("SUPER + CTRL + M", "Omameme manager", { panel = "cd-4.omameme" })
+o.bind("SUPER + D", "Omameme search", { ipc = "omameme.search" })
+o.bind("SUPER + SHIFT + D", "Omameme manager", { panel = "cd-4.omameme" })
 ```
 
 ## Opening it
