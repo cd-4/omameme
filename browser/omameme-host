@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Native messaging host for the "Add to Omameme" browser extension.
+
+The browser starts this for one message: {"url": ..., "name": ..., "data": ...}
+with `data` the file's bytes in base64 when the browser could fetch them.
+It saves the file through memes.py, shows a desktop notification, and
+answers with {"ok": ..., "message": ...}.
+"""
+
+import base64
+import binascii
+import json
+import os
+import struct
+import subprocess
+import sys
+
+PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+SCRIPT = os.path.join(PLUGIN, "memes.py")
+# A little over the extension's own limit, as base64.
+MAX_MESSAGE = 80 * 1024 * 1024
+
+
+def read_message():
+    header = sys.stdin.buffer.read(4)
+    if len(header) != 4:
+        return None
+    (length,) = struct.unpack("=I", header)
+    if length == 0 or length > MAX_MESSAGE:
+        return None
+    try:
+        message = json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return message if isinstance(message, dict) else None
+
+
+def reply(payload):
+    data = json.dumps(payload).encode("utf-8")
+    sys.stdout.buffer.write(struct.pack("=I", len(data)) + data)
+    sys.stdout.buffer.flush()
+
+
+def memes(args, data=None):
+    """Run memes.py and return its JSON answer."""
+    env = dict(os.environ)
+    # Browsers start helpers with a short PATH.
+    env["PATH"] = "/usr/local/bin:/usr/bin:/bin:" + env.get("PATH", "")
+    try:
+        done = subprocess.run([sys.executable, "-I", "-X", "utf8", SCRIPT] + args, input=data,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+                              timeout=120, check=False)
+        result = json.loads(done.stdout.decode("utf-8"))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        result = None
+    return result if isinstance(result, dict) else {"ok": False, "error": "Omameme did not answer"}
+
+
+def notify(title, body):
+    # The body can carry a file name taken from a web address; a notification
+    # daemon may read it as markup, so it goes out as plain text.
+    safe = str(body)[:200].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    try:
+        icon = os.path.join(PLUGIN, "browser", "extension", "icon-128.png")
+        subprocess.run(["notify-send", "-a", "Omameme", "-t", "4000", "-i", icon, "--", title, safe],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def save(message):
+    url = message.get("url") if isinstance(message.get("url"), str) else ""
+    name = message.get("name") if isinstance(message.get("name"), str) else ""
+    data = message.get("data") if isinstance(message.get("data"), str) else ""
+    result = None
+    if data:
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError):
+            raw = b""
+        if raw:
+            result = memes(["import-data", name[:200] or "saved"], raw)
+    # What the browser fetched was not a picture after all (a login page,
+    # say), or it fetched nothing: the address is the other way in.
+    if (result is None or not result.get("ok")) and url.lower().startswith(("http://", "https://")):
+        result = memes(["import-url", url])
+    return result or {"ok": False, "error": "There was nothing to save"}
+
+
+def main():
+    message = read_message()
+    if message is None:
+        reply({"ok": False, "message": "Unreadable message"})
+        return 1
+    result = save(message)
+    meme = result.get("meme") if isinstance(result.get("meme"), dict) else {}
+    name = str(meme.get("name") or "")
+    if not result.get("ok"):
+        title, body = "Not saved to Omameme", str(result.get("error") or "")
+    elif result.get("added"):
+        title, body = "Saved to Omameme", name
+    else:
+        title, body = "Already in Omameme", name
+    notify(title, body)
+    reply({"ok": bool(result.get("ok")), "message": title, "name": name})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

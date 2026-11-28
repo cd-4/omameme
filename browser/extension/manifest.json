@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Add to Omameme",
+  "version": "1.1.0",
+  "description": "Right-click a picture, video, or link to save it to your Omameme meme folder.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuoEd/UHTS0V6jHFYg5Jx97URNVB2liYeREktrjL5EHjjgllFuStxKbl2hqYJSKcVAZjrzn6W4453iuPgQ9jI4dSRDQ+O4Gja9YTmZ/1NFB/nYRN5ukLfwXuCEvtyFs2J5YGvk+CnmDAHbqxnDeKXDvlXhF7gOr5Sf59YMyLErWkUHKtBja6l+UzaOI2+fQ68+yXGVxiBz/hyTwYMGwRpWJKBBAdgzCYriknDjoI4WXKpi5QUpT+qASqo1iT7FQPb19/63bf5/wNXn5xNt6wbgsB0P03oyGGo7o/j+fpxtrA6SXps20VWwFqsdCEbyHbFJOFb6UfKYjjOH7cRFeSQJwIDAQAB",
+  "permissions": ["contextMenus", "nativeMessaging"],
+  "host_permissions": ["<all_urls>"],
+  "icons": {
+    "16": "icon-16.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "omameme@cd-4.github.io",
+      "strict_min_version": "121.0"
+    }
+  }
+}

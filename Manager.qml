@@ -12,6 +12,8 @@ import "MemeModel.js" as MemeModel
 //   j/k or Down/Up   next / previous meme        f   filter by name or #tag
 //   r                rename                      ?   add a tag     x  remove one
 //   /                move into a folder          ,   settings      F5 rescan
+//   Backspace        delete (to the Trash)       u   undo          U  redo
+//   Ctrl+V           save what is on the clipboard
 //   i/o or +/-       zoom in / out               0   reset the view
 //   images           WASD pan
 //   videos           A/D seek 5s, Shift+A/D 1s, W/S and h/l (or Left/Right) pan,
@@ -34,6 +36,7 @@ Item {
   property var config: ({})
   property string baseDir: ""
   property int missing: 0
+  property int duplicates: 0
   property bool loaded: false
   property bool scanning: false
   property int wantedId: -1
@@ -46,7 +49,7 @@ Item {
 
   // --- interaction state -----------------------------------------------------
 
-  // browse | filter | rename | tag | untag | dirs | mkdir | settings | setting
+  // browse | filter | rename | tag | untag | dirs | mkdir | settings | setting | confirm
   property string mode: "browse"
   readonly property bool textMode: mode === "filter" || mode === "rename" || mode === "tag"
     || mode === "mkdir" || mode === "setting"
@@ -190,9 +193,69 @@ Item {
     root.allTags = data.tags
     root.baseDir = data.baseDir
     root.missing = data.missing
+    root.duplicates = data.duplicates
     root.config = result.config && typeof result.config === "object" ? result.config : ({})
     root.loaded = true
     root.rebuild(keep)
+  }
+
+  // Re-read the index after a change made elsewhere in it (undo, delete,
+  // paste), optionally landing on one meme.
+  function reload(selectId) {
+    if (selectId >= 0) root.wantedId = selectId
+    backend.run(["list"], function(result) { root.applyIndex(result, true) })
+  }
+
+  // --- delete, undo, paste -------------------------------------------------------
+
+  function requestDelete() {
+    if (!root.current) return
+    if (root.config.confirm_delete === false) root.deleteCurrent()
+    else root.mode = "confirm"
+  }
+
+  // To the Trash, never gone outright: u (or the file manager) brings it back.
+  function deleteCurrent() {
+    if (!root.current) { root.mode = "browse"; return }
+    backend.run(["trash", root.current.id], function(result) {
+      root.mode = "browse"
+      if (!result.ok) { root.flash(result.error, true); return }
+      root.flash(strings.t(result.merged === true ? "flash.deletedMerged" : "flash.deleted")
+        .arg(String(result.name || "")), false)
+      root.reload(-1)
+    })
+  }
+
+  function history(command) {
+    backend.run([command], function(result) {
+      if (!result.ok) {
+        root.flash(result.error, true)
+        root.reload(-1)
+        return
+      }
+      if (result.nothing === true) {
+        root.flash(strings.t(command === "undo" ? "flash.nothingToUndo" : "flash.nothingToRedo"), false)
+        return
+      }
+      root.flash(strings.t("flash." + String(result.direction) + "." + String(result.action))
+        .arg(String(result.name || "")), false)
+      root.reload(result.meme ? Number(result.meme.id) || -1 : -1)
+    })
+  }
+
+  // Ctrl+V: a copied picture, copied files, or a copied link become a meme.
+  function pasteIn() {
+    backend.run(["import-clipboard"], function(result) {
+      if (!result.ok) { root.flash(result.error, true); return }
+      var name = result.meme ? String(result.meme.name || "") : ""
+      if (result.added > 0) {
+        if (root.filterText !== "") root.filterText = ""
+        root.flash(strings.t("flash.saved").arg(name), false)
+      } else {
+        root.flash(strings.t("flash.duplicate").arg(name), false)
+      }
+      root.reload(result.meme ? Number(result.meme.id) || -1 : -1)
+    })
   }
 
   // Refilter. keepId >= 0 follows that meme; otherwise the cursor keeps its
@@ -425,9 +488,29 @@ Item {
     { key: "repair_interval_hours", label: strings.t("settings.interval"),
       value: strings.tn("settings.hours", Number(config.repair_interval_hours) || 6)
         .arg(Commons.I18n.formatNumber(Number(config.repair_interval_hours) || 6, 0)) },
+    { key: "confirm_delete", label: strings.t("settings.confirmDelete"),
+      value: config.confirm_delete === false ? strings.t("settings.off") : strings.t("settings.on") },
+    { key: "popout_corner", label: strings.t("settings.corner"),
+      value: strings.t("corner." + cornerOf(config)) },
+    { key: "duplicates", label: strings.t("settings.duplicates"),
+      value: duplicates > 0 ? strings.tn("settings.copies", duplicates).arg(Commons.I18n.formatNumber(duplicates, 0))
+                            : strings.t("settings.none") },
     { key: "rescan", label: strings.t("settings.rescan"),
       value: missing > 0 ? strings.tn("settings.missing", missing).arg(Commons.I18n.formatNumber(missing, 0)) : "" }
   ]
+
+  readonly property var corners: ["top-right", "bottom-right", "bottom-left", "top-left"]
+
+  function cornerOf(settings) {
+    var name = String(settings && settings.popout_corner || "")
+    return corners.indexOf(name) !== -1 ? name : "top-right"
+  }
+
+  // Clockwise round the screen, or back the other way.
+  function turnCorner(delta) {
+    var at = corners.indexOf(cornerOf(root.config))
+    root.setConfig("popout_corner", corners[(at + delta + corners.length) % corners.length])
+  }
 
   function openSettings() {
     root.settingIndex = 0
@@ -448,8 +531,13 @@ Item {
     if (row.key === "rescan") {
       root.refresh(-1)
       root.flash(strings.t("flash.rescanning"), false)
-    } else if (row.key === "repair_enabled") {
-      root.setConfig("repair_enabled", root.config.repair_enabled === false ? "on" : "off")
+    } else if (row.key === "repair_enabled" || row.key === "confirm_delete") {
+      root.setConfig(row.key, root.config[row.key] === false ? "on" : "off")
+    } else if (row.key === "popout_corner") {
+      root.turnCorner(1)
+    } else if (row.key === "duplicates") {
+      root.setFilter(":dupes")
+      root.mode = "browse"
     } else {
       root.settingKey = row.key
       prompt.text = row.key === "base_dir" ? String(root.config.base_dir || "")
@@ -464,8 +552,10 @@ Item {
     if (!row) return
     if (row.key === "repair_interval_hours")
       root.setConfig(row.key, (Number(root.config.repair_interval_hours) || 6) + delta)
-    else if (row.key === "repair_enabled")
+    else if (row.key === "repair_enabled" || row.key === "confirm_delete")
       root.setConfig(row.key, delta > 0 ? "on" : "off")
+    else if (row.key === "popout_corner")
+      root.turnCorner(delta)
   }
 
   // --- text prompt -----------------------------------------------------------
@@ -545,8 +635,11 @@ Item {
       root.flash(strings.t("flash.rescanning"), false)
       return true
     }
+    if (ctrl && key === Qt.Key_V) { root.pasteIn(); return true }
     if (ctrl || (event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) return false
 
+    if (key === Qt.Key_Backspace || key === Qt.Key_Delete) { root.requestDelete(); return true }
+    if (key === Qt.Key_U) { root.history(shift ? "redo" : "undo"); return true }
     if (key === Qt.Key_J || key === Qt.Key_Down) { root.step(1); return true }
     if (key === Qt.Key_K || key === Qt.Key_Up) { root.step(-1); return true }
     if (key === Qt.Key_PageDown) { root.step(10); return true }
@@ -586,6 +679,13 @@ Item {
     if (key === Qt.Key_S) { root.pan(0, 1); return true }
     if (key === Qt.Key_H || Util.readingKey(event) === Qt.Key_Left) { root.pan(-1, 0); return true }
     if (key === Qt.Key_L || Util.readingKey(event) === Qt.Key_Right) { root.pan(1, 0); return true }
+    return false
+  }
+
+  function confirmKey(event) {
+    var key = event.key
+    if (key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Y) { root.deleteCurrent(); return true }
+    if (key === Qt.Key_Escape || key === Qt.Key_N || key === Qt.Key_Q) { root.mode = "browse"; return true }
     return false
   }
 
@@ -683,7 +783,8 @@ Item {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
           if (root.textMode) return
-          if (root.mode === "untag") root.untagKey(event)
+          if (root.mode === "confirm") root.confirmKey(event)
+          else if (root.mode === "untag") root.untagKey(event)
           else if (root.mode === "dirs") root.dirsKey(event)
           else if (root.mode === "settings") root.settingsKey(event)
           else root.browseKey(event)
@@ -818,7 +919,8 @@ Item {
 
                 Label {
                   width: parent.width
-                  text: (row.modelData.dir !== "" ? root.shortPath(row.modelData.dir) + "/" : "")
+                  text: (row.modelData.copies > 1 ? String.fromCodePoint(0xF018F) + "  " : "")
+                    + (row.modelData.dir !== "" ? root.shortPath(row.modelData.dir) + "/" : "")
                     + (row.modelData.tags.length > 0 ? "  #" + row.modelData.tags.join(" #") : "")
                   color: root.dim
                   font.pixelSize: Style.font.bodySmall
@@ -1009,6 +1111,8 @@ Item {
               text: !root.current ? " "
                 : root.shortPath(root.current.inBase ? root.baseDir + (root.current.dir !== "" ? "/" + root.current.dir : "") : root.current.dir)
                   + "   " + MemeModel.formatSize(root.current.size)
+                  + (root.current.copies > 1 ? "   " + strings.tn("manager.copies", root.current.copies)
+                      .arg(Commons.I18n.formatNumber(root.current.copies, 0)) : "")
                   + (root.current.inBase ? "" : "   " + strings.t("manager.outside"))
               color: root.current && !root.current.inBase ? root.urgent : root.dim
               elide: Text.ElideMiddle
@@ -1235,6 +1339,45 @@ Item {
             }
           }
 
+          // --- delete? ---
+
+          BorderSurface {
+            id: confirmCard
+            anchors.centerIn: stage
+            width: Math.min(stage.width - root.pad * 2, Style.space(460))
+            height: confirmColumn.implicitHeight + contentTopInset + contentBottomInset
+            visible: root.mode === "confirm"
+            radius: Style.cornerRadius
+            color: root.background
+            borderSpec: root.borderSpec
+            padding: root.pad
+
+            Column {
+              id: confirmColumn
+              anchors.top: parent.top
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.margins: confirmCard.contentTopInset
+              spacing: Style.spacing.lg
+
+              Label {
+                width: parent.width
+                text: strings.t("confirm.title").arg(root.current ? root.current.name : "")
+                elide: Text.ElideMiddle
+                font.pixelSize: Style.font.title
+              }
+
+              Label {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                elide: Text.ElideNone
+                text: root.current && root.current.copies > 1 ? strings.t("confirm.noteCopies") : strings.t("confirm.note")
+                color: root.dim
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
+          }
+
           // --- tag dropdown ---
 
           BorderSurface {
@@ -1371,6 +1514,7 @@ Item {
               anchors.right: flashLabel.left
               anchors.rightMargin: Style.spacing.huge
               text: root.mode === "browse" ? (root.isVideo ? strings.t("hint.video") : strings.t("hint.image"))
+                : root.mode === "confirm" ? strings.t("hint.confirm")
                 : root.mode === "tag" ? strings.t("hint.tag")
                 : root.mode === "untag" ? strings.t("hint.untag")
                 : root.mode === "dirs" ? strings.t("hint.dirs")

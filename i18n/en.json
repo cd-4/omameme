@@ -4,8 +4,7 @@
   "search.indexing": "Indexing your memes",
   "search.noMatches": "Nothing matches “%1”",
   "search.noTags": "No tags",
-  "search.hint": "Drag into a window  ·  Enter copy  ·  Ctrl+E manage  ·  Arrows or Ctrl+hjkl move",
-
+  "search.hint": "Drag out  ·  Enter copy  ·  Ctrl+V save clipboard  ·  Ctrl+E manage",
   "manager.title": "Omameme",
   "manager.filtered": "Filter: %1",
   "manager.position": "%1 of %2  ·  %3",
@@ -18,43 +17,89 @@
   "manager.cannotPlay": "This video cannot be played here",
   "manager.paused": "paused",
   "manager.muted": "muted",
-
   "prompt.rename": "Rename",
   "prompt.tag": "Add tag",
   "prompt.mkdir": "New folder in %1",
   "prompt.filter": "Filter",
-
   "tags.known": "Tags you have used",
   "tags.remove": "Remove a tag",
-
   "dirs.title": "Move %1 to",
   "dirs.here": "·  This folder",
   "dirs.target": "Enter moves it to %1",
   "dirs.outside": "This is outside %1. A meme moved here stays in the index, but if it is later moved again outside this plugin it will not be found: the background job only searches %1.",
-
   "settings.title": "Settings",
   "settings.baseDir": "Meme folder",
   "settings.repair": "Find moved memes in the background",
   "settings.interval": "Check every",
-  "settings.hours": { "one": "%1 hour", "other": "%1 hours" },
+  "settings.hours": {
+    "one": "%1 hour",
+    "other": "%1 hours"
+  },
   "settings.rescan": "Rescan now",
-  "settings.missing": { "one": "%1 meme missing", "other": "%1 memes missing" },
+  "settings.missing": {
+    "one": "%1 meme missing",
+    "other": "%1 memes missing"
+  },
   "settings.on": "On",
   "settings.off": "Off",
   "settings.note": "The background job walks %1 for new files and for memes moved or renamed outside this plugin, matching them by content hash so they keep their tags. It never looks outside that folder.",
-
   "flash.moved": "Moved to %1",
   "flash.alreadyThere": "Already in %1",
   "flash.movedOutside": "Moved to %1, outside %2: it will not be found again if moved from there",
   "flash.noTags": "This meme has no tags",
   "flash.rescanning": "Rescanning",
-
-  "hint.image": "j/k next/prev  ·  r rename  ·  ? tag  ·  x untag  ·  / move  ·  f filter  ·  i/o or +/- zoom  ·  WASD pan  ·  0 reset  ·  , settings  ·  Esc close",
-  "hint.video": "j/k next/prev  ·  r rename  ·  ? tag  ·  x untag  ·  / move  ·  f filter  ·  A/D seek (Shift: fine)  ·  Space pause  ·  m mute  ·  i/o or +/- zoom  ·  W/S h/l pan  ·  Esc close",
+  "hint.image": "j/k next/prev  ·  r rename  ·  ? tag  ·  x untag  ·  / move  ·  Backspace delete  ·  u/U undo/redo  ·  f filter  ·  i/o or +/- zoom  ·  WASD pan  ·  Ctrl+V paste  ·  , settings",
+  "hint.video": "j/k next/prev  ·  r rename  ·  ? tag  ·  x untag  ·  / move  ·  Backspace delete  ·  u/U undo/redo  ·  f filter  ·  A/D seek (Shift: fine)  ·  Space pause  ·  m mute  ·  +/- zoom  ·  , settings",
   "hint.tag": "Enter add  ·  Shift+J/K or Down/Up pick a used tag  ·  Tab complete  ·  Enter on an empty line or Esc to finish",
   "hint.untag": "j/k or Down/Up choose  ·  Enter remove  ·  Esc back",
   "hint.dirs": "j/k choose  ·  Space/l open  ·  h/Backspace up  ·  + new folder  ·  Enter move  ·  Esc cancel",
   "hint.settings": "j/k choose  ·  Enter change  ·  h/l adjust  ·  Esc back",
-  "hint.filter": "Type a name or #tag  ·  Enter keep  ·  Esc clear",
-  "hint.prompt": "Enter save  ·  Esc cancel"
+  "hint.filter": "Type a name, #tag, :dupes or :untagged  ·  Enter keep  ·  Esc clear",
+  "hint.prompt": "Enter save  ·  Esc cancel",
+  "manager.copies": {
+    "one": "%1 copy",
+    "other": "%1 identical copies"
+  },
+  "settings.confirmDelete": "Ask before deleting",
+  "settings.corner": "Search popout corner",
+  "settings.duplicates": "Show duplicates",
+  "settings.copies": {
+    "one": "%1 meme",
+    "other": "%1 memes"
+  },
+  "settings.none": "None",
+  "corner.top-right": "Top right",
+  "corner.top-left": "Top left",
+  "corner.bottom-right": "Bottom right",
+  "corner.bottom-left": "Bottom left",
+  "confirm.title": "Delete %1?",
+  "confirm.note": "It goes to the Trash. Press u afterwards to bring it back.",
+  "confirm.noteCopies": "It goes to the Trash, and its tags stay on the identical copy that remains. Press u afterwards to bring it back.",
+  "flash.deleted": "Deleted %1  ·  u to undo",
+  "flash.deletedMerged": "Deleted %1, tags kept on the other copy  ·  u to undo",
+  "flash.saved": "Saved %1",
+  "flash.duplicate": "Already have this one: %1",
+  "flash.nothingToUndo": "Nothing to undo",
+  "flash.nothingToRedo": "Nothing to redo",
+  "flash.undo.rename": "Undid the rename of %1",
+  "flash.undo.move": "Moved %1 back",
+  "flash.undo.tag": "Took the new tags off %1",
+  "flash.undo.untag": "Put the tags back on %1",
+  "flash.undo.delete": "Restored %1",
+  "flash.undo.import": "Took %1 back out",
+  "flash.redo.rename": "Renamed %1 again",
+  "flash.redo.move": "Moved %1 again",
+  "flash.redo.tag": "Tagged %1 again",
+  "flash.redo.untag": "Untagged %1 again",
+  "flash.redo.delete": "Deleted %1 again",
+  "flash.redo.import": "Saved %1 again",
+  "notify.saved": "Saved to Omameme",
+  "notify.duplicate": "Already in Omameme",
+  "notify.notSaved": "Not saved to Omameme",
+  "notify.copyFailed": "Could not copy the meme",
+  "notify.files": {
+    "one": "%1 file",
+    "other": "%1 files"
+  },
+  "hint.confirm": "Enter or y delete  ·  Esc or n keep"
 }

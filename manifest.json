@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "cd-4.omameme",
   "name": "Omameme",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "cd-4",
   "license": "MIT",
   "description": "Index, tag, and sort memes from the keyboard, and drag them out of a search popout into any window.",

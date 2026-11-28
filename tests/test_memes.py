@@ -20,6 +20,61 @@ PNG = bytes.fromhex(
     "0000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")
 
 
+GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
+
+FAKE_WL_PASTE = """#!/bin/sh
+dir="$FAKE_CLIP/clipboard"; list=0; type=text/plain
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --primary) dir="$FAKE_CLIP/primary" ;;
+    --list-types) list=1 ;;
+    --type) shift; type="$1" ;;
+  esac
+  shift
+done
+[ -d "$dir" ] || exit 1
+if [ "$list" = 1 ]; then ls "$dir" | tr '!' '/'; exit 0; fi
+file="$dir/$(printf %s "$type" | tr '/' '!')"
+[ -f "$file" ] || exit 1
+cat "$file"
+"""
+
+FAKE_WL_COPY = """#!/bin/sh
+mkdir -p "$FAKE_CLIP"
+printf '%s' "$*" > "$FAKE_CLIP/copied.args"
+cat > "$FAKE_CLIP/copied"
+"""
+
+
+class Site:
+    """A throwaway web server on localhost for the download tests."""
+
+    def __init__(self, pages):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(handler):
+                status, headers, body = pages.get(handler.path, (404, {}, b"gone"))
+                handler.send_response(status)
+                for key, value in headers.items():
+                    handler.send_header(key, value)
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def log_message(handler, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class MemesTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="memes-test-")
@@ -29,18 +84,42 @@ class MemesTest(unittest.TestCase):
         self.env["XDG_CONFIG_HOME"] = os.path.join(self.root, "config")
         self.env["XDG_DATA_HOME"] = os.path.join(self.root, "data")
         self.env["XDG_CACHE_HOME"] = os.path.join(self.root, "cache")
-        # No thumbnailers: scans stay fast and need nothing installed.
-        self.env["PATH"] = os.path.dirname(sys.executable)
+        # Stand-ins for the clipboard tools come first on PATH, so no test can
+        # read or replace the real clipboard. They serve files from self.clip.
+        self.clip = os.path.join(self.root, "clip")
+        fakes = os.path.join(self.root, "bin")
+        os.makedirs(fakes)
+        self.write_script(os.path.join(fakes, "wl-paste"), FAKE_WL_PASTE)
+        self.write_script(os.path.join(fakes, "wl-copy"), FAKE_WL_COPY)
+        self.write_script(os.path.join(fakes, "notify-send"),
+                          '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_CLIP.notified"\n')
+        self.env["FAKE_CLIP"] = self.clip
+        self.env["PATH"] = fakes + os.pathsep + os.path.dirname(sys.executable)
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def run_cli(self, *args, ok=True):
+    @staticmethod
+    def write_script(path, text):
+        with open(path, "w") as handle:
+            handle.write(text)
+        os.chmod(path, 0o755)
+
+    def set_clip(self, which, contents):
+        """Fill the stand-in clipboard ("clipboard" or "primary"): {mime: bytes}."""
+        folder = os.path.join(self.clip, which)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        for mime, data in contents.items():
+            with open(os.path.join(folder, mime.replace("/", "!")), "wb") as handle:
+                handle.write(data)
+
+    def run_cli(self, *args, ok=True, stdin=None):
         done = subprocess.run(
             [sys.executable, "-I", "-X", "utf8", SCRIPT] + [str(a) for a in args],
-            env=self.env, capture_output=True, text=True, encoding="utf-8")
-        result = json.loads(done.stdout)
-        self.assertEqual(result.get("ok"), ok, done.stdout + done.stderr)
+            env=self.env, capture_output=True, input=stdin)
+        result = json.loads(done.stdout.decode("utf-8"))
+        self.assertEqual(result.get("ok"), ok, (done.stdout + done.stderr).decode("utf-8", "replace"))
         return result
 
     def put(self, relative, salt=b""):
@@ -264,6 +343,312 @@ class MemesTest(unittest.TestCase):
         result = self.run_cli("sync")
         self.assertEqual(len(result["memes"]), 1)
         self.assertEqual(result["scan"]["added"], 1)
+
+
+    # --- 1.1: trash, undo, use, duplicates, import ---------------------------
+
+    def only(self, name):
+        return [m for m in self.memes() if m["name"] == name][0]
+
+    def trash_files(self):
+        folder = os.path.join(self.env["XDG_DATA_HOME"], "Trash", "files")
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def test_delete_goes_to_the_trash_and_undo_brings_it_back(self):
+        path = self.put("cats/a.png", b"a")
+        self.run_cli("scan")
+        meme = self.memes()[0]
+        self.run_cli("tag", meme["id"], "keep")
+        result = self.run_cli("trash", meme["id"])
+        self.assertEqual(result["name"], "a.png")
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.trash_files(), ["a.png"])
+        info = os.path.join(self.env["XDG_DATA_HOME"], "Trash", "info", "a.png.trashinfo")
+        with open(info) as handle:
+            self.assertIn("Path=" + path, handle.read())
+        self.assertEqual(self.memes(), [])
+        # A rescan neither reports it missing nor forgets it.
+        self.assertEqual(self.run_cli("scan")["missing"], 0)
+        undone = self.run_cli("undo")
+        self.assertEqual((undone["action"], undone["direction"]), ("delete", "undo"))
+        self.assertTrue(os.path.exists(path))
+        self.assertFalse(os.path.exists(info))
+        back = self.memes()[0]
+        self.assertEqual((back["id"], back["dir"], back["tags"]), (meme["id"], "cats", ["keep"]))
+        self.run_cli("redo")
+        self.assertEqual(self.memes(), [])
+        self.assertEqual(self.trash_files(), ["a.png"])
+
+    def test_emptying_the_trash_forgets_the_meme(self):
+        self.put("a.png", b"a")
+        self.run_cli("scan")
+        self.run_cli("trash", self.memes()[0]["id"])
+        shutil.rmtree(os.path.join(self.env["XDG_DATA_HOME"], "Trash"))
+        self.run_cli("scan")
+        self.assertTrue(self.run_cli("undo")["nothing"])
+
+    def test_undo_and_redo_walk_back_through_every_kind_of_change(self):
+        self.put("a.png", b"a")
+        self.run_cli("scan")
+        meme_id = self.memes()[0]["id"]
+        folder = self.run_cli("mkdir", self.base, "sorted")["path"]
+        self.run_cli("rename", meme_id, "b")
+        self.run_cli("tag", meme_id, "one, two")
+        self.run_cli("untag", meme_id, "one")
+        self.run_cli("move", meme_id, folder)
+        state = lambda: [(m["name"], m["dir"], m["tags"]) for m in self.memes()]
+        self.assertEqual(state(), [("b.png", "sorted", ["two"])])
+        self.assertEqual(self.run_cli("undo")["action"], "move")
+        self.assertEqual(state(), [("b.png", "", ["two"])])
+        self.assertEqual(self.run_cli("undo")["action"], "untag")
+        self.assertEqual(state(), [("b.png", "", ["one", "two"])])
+        self.assertEqual(self.run_cli("undo")["action"], "tag")
+        self.assertEqual(state(), [("b.png", "", [])])
+        self.assertEqual(self.run_cli("undo")["action"], "rename")
+        self.assertEqual(state(), [("a.png", "", [])])
+        self.assertTrue(self.run_cli("undo")["nothing"])
+        for expected in ("rename", "tag", "untag", "move"):
+            self.assertEqual(self.run_cli("redo")["action"], expected)
+        self.assertEqual(state(), [("b.png", "sorted", ["two"])])
+        self.assertTrue(self.run_cli("redo")["nothing"])
+        listing = self.run_cli("list")
+        self.assertEqual((listing["can_undo"], listing["can_redo"]), (True, False))
+
+    def test_a_new_change_ends_the_redo_line(self):
+        self.put("a.png", b"a")
+        self.run_cli("scan")
+        meme_id = self.memes()[0]["id"]
+        self.run_cli("rename", meme_id, "b")
+        self.run_cli("undo")
+        self.run_cli("tag", meme_id, "fresh")
+        self.assertTrue(self.run_cli("redo")["nothing"])
+        self.assertEqual(self.memes()[0]["name"], "a.png")
+
+    def test_undo_that_can_no_longer_apply_is_dropped_with_a_reason(self):
+        self.put("a.png", b"a")
+        self.run_cli("scan")
+        meme_id = self.memes()[0]["id"]
+        self.run_cli("tag", meme_id, "first")
+        self.run_cli("rename", meme_id, "b")
+        self.put("a.png", b"squatter")
+        result = self.run_cli("undo", ok=False)
+        self.assertIn("Cannot undo", result["error"])
+        # The change behind it is still reachable.
+        self.assertEqual(self.run_cli("undo")["action"], "tag")
+
+    def test_use_is_counted(self):
+        self.put("a.png", b"a")
+        self.run_cli("scan")
+        meme = self.memes()[0]
+        self.assertEqual((meme["uses"], meme["last_used"]), (0, 0))
+        self.run_cli("use", meme["id"])
+        used = self.run_cli("use", meme["id"])["meme"]
+        self.assertEqual(used["uses"], 2)
+        self.assertGreater(used["last_used"], 0)
+
+    def test_duplicates_are_counted_and_deleting_one_keeps_its_tags(self):
+        self.put("a.png", b"same")
+        self.put("b.png", b"same")
+        self.put("c.png", b"other")
+        self.run_cli("scan")
+        listing = self.run_cli("list")
+        self.assertEqual(listing["duplicates"], 2)
+        self.assertEqual({m["name"]: m["copies"] for m in listing["memes"]},
+                         {"a.png": 2, "b.png": 2, "c.png": 1})
+        self.run_cli("tag", self.only("a.png")["id"], "from-a")
+        self.run_cli("tag", self.only("b.png")["id"], "from-b")
+        result = self.run_cli("trash", self.only("a.png")["id"])
+        self.assertTrue(result["merged"])
+        kept = self.only("b.png")
+        self.assertEqual((kept["tags"], kept["copies"]), (["from-a", "from-b"], 1))
+        self.run_cli("undo")
+        self.assertEqual(self.only("b.png")["tags"], ["from-b"])
+        self.assertEqual(self.only("a.png")["tags"], ["from-a"])
+
+    def test_import_file_copies_in_and_skips_what_it_already_has(self):
+        outside = os.path.join(self.root, "Downloads")
+        os.makedirs(outside)
+        source = os.path.join(outside, "funny.png")
+        with open(source, "wb") as handle:
+            handle.write(PNG + b"x")
+        result = self.run_cli("import-file", source)
+        self.assertEqual((result["added"], result["duplicate"]), (1, False))
+        self.assertTrue(os.path.exists(source))
+        self.assertTrue(os.path.exists(os.path.join(self.base, "funny.png")))
+        again = self.run_cli("import-file", source)
+        self.assertEqual((again["added"], again["duplicate"]), (0, True))
+        self.assertEqual(again["meme"]["id"], result["meme"]["id"])
+        self.assertEqual(len(self.memes()), 1)
+        # Undoing an import takes the copy back out; redo returns it.
+        self.assertEqual(self.run_cli("undo")["action"], "import")
+        self.assertEqual(self.memes(), [])
+        self.run_cli("redo")
+        self.assertEqual(len(self.memes()), 1)
+
+    def test_import_gives_a_free_name_and_the_right_extension(self):
+        self.put("shot.png", b"first")
+        self.run_cli("scan")
+        result = self.run_cli("import-data", "shot.png", stdin=PNG + b"second")
+        self.assertEqual(result["meme"]["name"], "shot-2.png")
+        # The content decides the extension, whatever the name claimed.
+        result = self.run_cli("import-data", "really-a-gif.jpg", stdin=GIF)
+        self.assertEqual(result["meme"]["name"], "really-a-gif.gif")
+        result = self.run_cli("import-data", "../../escape", stdin=PNG + b"third")
+        self.assertEqual(result["meme"]["dir"], "")
+        self.assertEqual(result["meme"]["name"], "escape.png")
+
+    def test_import_refuses_what_is_not_a_picture_or_video(self):
+        self.run_cli("import-data", "page.png", stdin=b"<html><body>hello</body></html>", ok=False)
+        self.run_cli("import-data", "empty.png", stdin=b"", ok=False)
+        self.run_cli("list")
+        self.assertEqual(os.listdir(self.base), [])
+
+    def test_import_url(self):
+        site = Site({
+            "/cats/jump.gif?size=big": (200, {"Content-Type": "image/gif"}, GIF),
+            "/go": (302, {"Location": "/cats/jump.gif?size=big"}, b""),
+            "/page": (200, {"Content-Type": "text/html"}, b"<html>a page</html>"),
+            "/named": (200, {"Content-Disposition": 'attachment; filename="Proper Name.png"'}, PNG + b"n"),
+        })
+        try:
+            result = self.run_cli("import-url", site.url + "/go")
+            self.assertEqual((result["added"], result["meme"]["name"]), (1, "jump.gif"))
+            self.assertTrue(self.run_cli("import-url", site.url + "/cats/jump.gif?size=big")["duplicate"])
+            self.assertEqual(self.run_cli("import-url", site.url + "/named")["meme"]["name"], "Proper Name.png")
+            error = self.run_cli("import-url", site.url + "/page", ok=False)["error"]
+            self.assertIn("web page", error)
+            self.assertIn("404", self.run_cli("import-url", site.url + "/nope", ok=False)["error"])
+        finally:
+            site.close()
+        self.run_cli("import-url", "file:///etc/passwd", ok=False)
+        self.run_cli("import-url", "ftp://example.invalid/a.png", ok=False)
+        self.assertEqual(sorted(os.listdir(self.base)), ["Proper Name.png", "jump.gif"])
+
+    def test_import_clipboard_picture(self):
+        self.set_clip("clipboard", {"image/png": PNG + b"clip", "text/html": b'<img src="https://example.invalid/a.png">'})
+        result = self.run_cli("import-clipboard")
+        self.assertEqual(result["added"], 1)
+        self.assertRegex(result["meme"]["name"], r"^pasted-\d{8}-\d{6}\.png$")
+        self.assertTrue(self.run_cli("import-clipboard")["duplicate"])
+
+    def test_import_clipboard_files_and_links(self):
+        outside = os.path.join(self.root, "Downloads")
+        os.makedirs(outside)
+        source = os.path.join(outside, "with space.png")
+        with open(source, "wb") as handle:
+            handle.write(PNG + b"f")
+        self.set_clip("clipboard", {"text/uri-list": ("file://" + source.replace(" ", "%20") + "\r\n").encode()})
+        self.assertEqual(self.run_cli("import-clipboard")["meme"]["name"], "with space.png")
+        site = Site({"/a.gif": (200, {}, GIF)})
+        try:
+            self.set_clip("clipboard", {"text/plain": ("look at " + site.url + "/a.gif.").encode()})
+            self.assertEqual(self.run_cli("import-clipboard")["meme"]["name"], "a.gif")
+        finally:
+            site.close()
+        self.set_clip("clipboard", {"text/plain": b"just words"})
+        self.assertIn("no picture", self.run_cli("import-clipboard", ok=False)["error"])
+
+    def test_import_clipboard_prefers_the_original_of_a_copied_gif(self):
+        site = Site({"/moving.gif": (200, {}, GIF)})
+        try:
+            html = '<meta charset="utf-8"><img alt="x" src="%s/moving.gif">' % site.url
+            self.set_clip("clipboard", {"image/png": PNG + b"still", "text/html": html.encode()})
+            self.assertEqual(self.run_cli("import-clipboard")["meme"]["name"], "moving.gif")
+        finally:
+            site.close()
+
+    def test_import_selection_takes_the_highlighted_link(self):
+        site = Site({"/h.png": (200, {}, PNG + b"h")})
+        try:
+            self.set_clip("primary", {"text/plain": ("  " + site.url + "/h.png\n").encode()})
+            self.set_clip("clipboard", {"text/plain": b"not this"})
+            self.assertEqual(self.run_cli("import-selection")["meme"]["name"], "h.png")
+        finally:
+            site.close()
+        self.set_clip("primary", {"text/plain": b"no link here"})
+        self.assertIn("No link", self.run_cli("import-selection", ok=False)["error"])
+
+    def test_copy_puts_a_still_on_the_clipboard_as_png_and_a_gif_as_a_file(self):
+        self.put("a.png", b"a")
+        path = os.path.join(self.base, "b.gif")
+        with open(path, "wb") as handle:
+            handle.write(GIF)
+        self.run_cli("scan")
+        still = self.run_cli("copy", self.only("a.png")["id"])
+        self.assertEqual((still["mode"], still["meme"]["uses"]), ("image", 1))
+        with open(os.path.join(self.clip, "copied"), "rb") as handle:
+            self.assertEqual(handle.read(), PNG + b"a")
+        with open(os.path.join(self.clip, "copied.args")) as handle:
+            self.assertEqual(handle.read(), "--type image/png")
+        moving = self.run_cli("copy", self.only("b.gif")["id"])
+        self.assertEqual(moving["mode"], "file")
+        with open(os.path.join(self.clip, "copied"), "rb") as handle:
+            self.assertEqual(handle.read(), ("file://" + path + "\r\n").encode())
+
+    def host(self, message):
+        """Send one message to the browser extension's helper, as a browser would."""
+        import struct
+        script = os.path.join(os.path.dirname(SCRIPT), "browser", "omameme-host")
+        raw = json.dumps(message).encode()
+        done = subprocess.run([sys.executable, script], input=struct.pack("=I", len(raw)) + raw,
+                              env=self.env, capture_output=True)
+        (length,) = struct.unpack("=I", done.stdout[:4])
+        return json.loads(done.stdout[4:4 + length])
+
+    def test_browser_helper_saves_what_the_extension_sends(self):
+        import base64
+        sent = {"url": "", "name": "<b>from the web<b>.png", "data": base64.b64encode(PNG + b"web").decode()}
+        self.assertEqual(self.host(sent), {"ok": True, "message": "Saved to Omameme", "name": "bfrom the webb.png"})
+        self.assertEqual(self.host(sent)["message"], "Already in Omameme")
+        self.assertFalse(self.host({"url": "blob:https://example.invalid/1", "name": "x"})["ok"])
+        self.assertFalse(self.host({"url": "", "data": "not base64!"})["ok"])
+        site = Site({"/w.gif": (200, {}, GIF)})
+        try:
+            # What the browser fetched was a login page; the address still works.
+            page = base64.b64encode(b"<html>sign in</html>").decode()
+            self.assertEqual(self.host({"url": site.url + "/w.gif", "name": "w.gif", "data": page})["name"], "w.gif")
+        finally:
+            site.close()
+        with open(self.clip + ".notified") as handle:
+            lines = handle.read().splitlines()
+        self.assertEqual(len(lines), 5)
+        self.assertTrue(all("<" not in line for line in lines))
+
+    def test_new_settings(self):
+        config = self.run_cli("config", "get")["config"]
+        self.assertEqual((config["confirm_delete"], config["popout_corner"]), (True, "top-right"))
+        self.assertFalse(self.run_cli("config", "set", "confirm_delete", "off")["config"]["confirm_delete"])
+        self.assertEqual(self.run_cli("config", "set", "popout_corner", "bottom-left")["config"]
+                         ["popout_corner"], "bottom-left")
+        self.run_cli("config", "set", "popout_corner", "middle", ok=False)
+
+    def test_an_index_from_1_0_is_upgraded_in_place(self):
+        import sqlite3
+        path = self.put("old.png", b"old")
+        data = os.path.join(self.env["XDG_DATA_HOME"], "omameme")
+        os.makedirs(data)
+        db = sqlite3.connect(os.path.join(data, "memes.db"))
+        db.executescript("""
+            CREATE TABLE memes (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, hash TEXT NOT NULL,
+              kind TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+              missing INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, last_used INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE meme_tags (meme_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (meme_id, tag_id)) WITHOUT ROWID;
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        """)
+        info = os.stat(path)
+        import hashlib
+        db.execute("INSERT INTO memes (path, hash, kind, size, mtime_ns, added_at, updated_at) VALUES (?,?,?,?,?,1,1)",
+                   (path, hashlib.sha256(PNG + b"old").hexdigest(), "image", info.st_size, info.st_mtime_ns))
+        db.execute("INSERT INTO tags (name) VALUES ('vintage')")
+        db.execute("INSERT INTO meme_tags VALUES (1, 1)")
+        db.commit()
+        db.close()
+        meme = self.run_cli("sync")["memes"][0]
+        self.assertEqual((meme["name"], meme["tags"], meme["uses"], meme["copies"]), ("old.png", ["vintage"], 0, 1))
+        self.run_cli("trash", meme["id"])
+        self.run_cli("undo")
+        self.assertEqual(self.memes()[0]["tags"], ["vintage"])
 
 
 if __name__ == "__main__":

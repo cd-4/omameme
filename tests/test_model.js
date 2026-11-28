@@ -83,4 +83,40 @@ assert.deepStrictEqual(clean.tags, [{ name: "ok", count: 2 }])
 assert.strictEqual(clean.missing, 3)
 assert.strictEqual(M.sanitizeOne({ id: 1, path: "nope" }), null)
 
+// Recently used memes come first in the popout; the rest keep their order.
+const used = [
+  { id: 1, lastUsed: 0, uses: 0 }, { id: 2, lastUsed: 50, uses: 1 },
+  { id: 3, lastUsed: 0, uses: 0 }, { id: 4, lastUsed: 90, uses: 7 }, { id: 5, lastUsed: 50, uses: 3 },
+]
+assert.deepStrictEqual(ids(M.byUse(used)), [4, 5, 2, 1, 3])
+
+// :dupes and :untagged ask about the meme rather than match its text.
+const pile = [
+  { id: 1, name: "a.png", dir: "", path: "/m/a.png", hash: "bb", copies: 2, tags: ["x"] },
+  { id: 2, name: "z.png", dir: "", path: "/m/z.png", hash: "aa", copies: 2, tags: [] },
+  { id: 3, name: "c.png", dir: "", path: "/m/c.png", hash: "cc", copies: 1, tags: [] },
+  { id: 4, name: "b.png", dir: "", path: "/m/b.png", hash: "bb", copies: 2, tags: [] },
+  { id: 5, name: "y.png", dir: "", path: "/m/y.png", hash: "aa", copies: 2, tags: ["x"] },
+]
+assert.deepStrictEqual(ids(M.filter(pile, ":dupes", 0)), [5, 2, 1, 4])
+assert.deepStrictEqual(ids(M.filter(pile, ":du", 0)), [5, 2, 1, 4])
+assert.deepStrictEqual(ids(M.filter(pile, ":untagged", 0)), [2, 3, 4])
+assert.deepStrictEqual(ids(M.filter(pile, ":dupes :untagged", 0)), [2, 4])
+assert.deepStrictEqual(ids(M.filter(pile, ":dupes #x", 0)), [5, 1])
+assert.deepStrictEqual(ids(M.filter(pile, ":", 0)), [])
+assert.strictEqual(M.keyword(":nonsense"), "")
+
+// Markup-shaped names stay text on their way into a notification.
+assert.strictEqual(M.escapeMarkup('<img src="https://example.invalid/t">&'),
+  '&lt;img src="https://example.invalid/t"&gt;&amp;')
+assert.strictEqual(M.escapeMarkup(undefined), "")
+
+// New fields from the backend are typed and bounded like the rest.
+const counted = M.sanitize({ duplicates: "2", memes: [
+  { id: 1, path: "/a.png", uses: "3", last_used: 99, copies: 2 },
+  { id: 2, path: "/b.png", uses: -5, last_used: "junk", copies: 0 },
+] })
+assert.deepStrictEqual(counted.memes.map((m) => [m.uses, m.lastUsed, m.copies]), [[3, 99, 2], [0, 0, 1]])
+assert.strictEqual(counted.duplicates, 2)
+
 console.log("MemeModel.js: all tests passed")

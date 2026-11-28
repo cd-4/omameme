@@ -9,6 +9,20 @@ function tokens(query) {
   return String(query || "").toLowerCase().split(/\s+/).filter(function(t) { return t !== "" && t !== "#" })
 }
 
+// The filter words that ask a question about a meme instead of matching its
+// text: ":dupes" and ":untagged". Any unambiguous start of one works (":du").
+function keyword(word) {
+  if (word.charAt(0) !== ":" || word.length < 2) return ""
+  if (":dupes".indexOf(word) === 0 || ":duplicates".indexOf(word) === 0) return "dupes"
+  if (":untagged".indexOf(word) === 0) return "untagged"
+  return ""
+}
+
+function asksForDupes(words) {
+  for (var i = 0; i < words.length; i++) if (keyword(words[i]) === "dupes") return true
+  return false
+}
+
 // Every word must match. A word matches a file name, its folder, or a tag;
 // one starting with # matches tags only.
 function matches(meme, words) {
@@ -17,6 +31,15 @@ function matches(meme, words) {
   var tags = meme.tags || []
   for (var i = 0; i < words.length; i++) {
     var word = words[i]
+    var asks = keyword(word)
+    if (asks === "dupes") {
+      if (!(meme.copies > 1)) return false
+      continue
+    }
+    if (asks === "untagged") {
+      if (tags.length > 0) return false
+      continue
+    }
     var tagOnly = word.charAt(0) === "#"
     if (tagOnly) word = word.slice(1)
     var hit = false
@@ -34,7 +57,34 @@ function filter(memes, query, limit) {
   for (var i = 0; i < memes.length && out.length < max; i++) {
     if (words.length === 0 || matches(memes[i], words)) out.push(memes[i])
   }
+  // Copies of the same picture next to each other, to compare and cull.
+  if (asksForDupes(words)) {
+    out.sort(function(a, b) {
+      if (a.hash !== b.hash) return a.hash < b.hash ? -1 : 1
+      return a.path < b.path ? -1 : (a.path > b.path ? 1 : 0)
+    })
+  }
   return out
+}
+
+// For picking a meme to send: the ones used most recently first, then the
+// rest in their usual order.
+function byUse(memes) {
+  var used = []
+  var rest = []
+  for (var i = 0; i < memes.length; i++) (memes[i].lastUsed > 0 ? used : rest).push(memes[i])
+  used.sort(function(a, b) {
+    if (a.lastUsed !== b.lastUsed) return b.lastUsed - a.lastUsed
+    return b.uses - a.uses
+  })
+  return used.concat(rest)
+}
+
+// Text bound for a desktop notification, whose body a notification daemon may
+// read as markup. A file name taken from a link must stay text.
+function escapeMarkup(text) {
+  return String(text === undefined || text === null ? "" : text)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }
 
 // What memes.py will store for a typed tag: lowercase, dashes for spaces.
@@ -150,7 +200,10 @@ function sanitize(result) {
       size: Number(m.size) || 0,
       hash: String(m.hash || "").slice(0, 64),
       tags: tags,
-      preview: typeof m.preview === "string" && m.preview.charAt(0) === "/" ? m.preview : ""
+      preview: typeof m.preview === "string" && m.preview.charAt(0) === "/" ? m.preview : "",
+      uses: Math.max(0, Number(m.uses) || 0),
+      lastUsed: Math.max(0, Number(m.last_used) || 0),
+      copies: Math.max(1, Number(m.copies) || 1)
     })
   }
   var allTags = []
@@ -163,7 +216,8 @@ function sanitize(result) {
     memes: memes,
     tags: allTags,
     baseDir: String(result && result.base_dir || ""),
-    missing: Number(result && result.missing) || 0
+    missing: Number(result && result.missing) || 0,
+    duplicates: Number(result && result.duplicates) || 0
   }
 }
 
@@ -171,6 +225,6 @@ if (typeof module !== "undefined") {
   module.exports = {
     tokens: tokens, matches: matches, filter: filter, normalizeTag: normalizeTag,
     suggestions: suggestions, stem: stem, extension: extension, indexOfId: indexOfId,
-    fileUrl: fileUrl, sortMemes: sortMemes, withMeme: withMeme, sanitizeOne: sanitizeOne, formatSize: formatSize, formatTime: formatTime, sanitize: sanitize
+    fileUrl: fileUrl, byUse: byUse, escapeMarkup: escapeMarkup, keyword: keyword, sortMemes: sortMemes, withMeme: withMeme, sanitizeOne: sanitizeOne, formatSize: formatSize, formatTime: formatTime, sanitize: sanitize
   }
 }
