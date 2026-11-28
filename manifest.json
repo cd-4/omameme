@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "cd-4.omameme",
+  "name": "Omameme",
+  "version": "1.0.0",
+  "author": "cd-4",
+  "license": "MIT",
+  "description": "Index, tag, and sort memes from the keyboard, and drag them out of a search popout into any window.",
+  "kinds": [
+    "bar-widget",
+    "overlay",
+    "service"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml",
+    "overlay": "Manager.qml",
+    "service": "Service.qml"
+  },
+  "barWidget": {
+    "displayName": "Omameme",
+    "description": "Search memes by name or tag and drag them into a window",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
