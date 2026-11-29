@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/manager.png" alt="The Omameme manager: a list of memes with tags beside a large preview">
+  <img src="docs/manager.png" alt="The Omameme manager: a list of memes with tags and folders beside a large preview of a rocket launch">
 </p>
 
 ## What it does
@@ -45,6 +45,9 @@
     </td>
   </tr>
 </table>
+
+<sub>The pictures in the manager screenshots are backgrounds from Omarchy's
+themes.</sub>
 
 ## Install
 
